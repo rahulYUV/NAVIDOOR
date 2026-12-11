@@ -33,8 +33,8 @@ CORS(app)
 
 PORT = int(os.environ.get("YOLO_PORT", 5003))
 
-# Initialize YOLO Detector once at startup (confidence 0.28 for balanced precision & recall)
-detector = YOLODetector(model_name="yolo11n.pt", confidence_threshold=0.28)
+# Initialize YOLO Detector once at startup (confidence 0.50 to suppress indoor false positives)
+detector = YOLODetector(model_name="yolo11n.pt", confidence_threshold=0.50)
 
 # Single-flight concurrency lock to prevent overlapping inference on the same model
 inference_lock = threading.Lock()
@@ -101,7 +101,12 @@ def _process_frame_request(filter_type=None):
                 raw_b64 = raw_b64.split(",")[1]
 
             image_bytes = base64.b64decode(raw_b64)
-            pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            pil_img = Image.open(io.BytesIO(image_bytes))
+            try:
+                pil_img.draft("RGB", (640, 640))
+            except Exception:
+                pass
+            pil_img = pil_img.convert("RGB")
         elif request.files:
             file_key = "image" if "image" in request.files else ("file" if "file" in request.files else None)
             if not file_key:
@@ -110,7 +115,12 @@ def _process_frame_request(filter_type=None):
 
             file = request.files[file_key]
             language = request.form.get("language", "en")
-            pil_img = Image.open(file.stream).convert("RGB")
+            pil_img = Image.open(file.stream)
+            try:
+                pil_img.draft("RGB", (640, 640))
+            except Exception:
+                pass
+            pil_img = pil_img.convert("RGB")
         else:
             print(f"[YOLO 400] Unsupported format: is_json={request.is_json}, Content-Type={request.headers.get('Content-Type')}")
             return jsonify({"success": False, "error": "Unsupported request format. Send JSON or multipart."}), 400
@@ -125,6 +135,8 @@ def _process_frame_request(filter_type=None):
         req_orientation = None
         if request.is_json and data:
             req_orientation = data.get("orientation")
+        elif request.form:
+            req_orientation = request.form.get("orientation")
         if req_orientation == "portrait" and pil_img.width > pil_img.height:
             # Rotated landscape sensor buffer from mobile camera
             pil_img = pil_img.rotate(270, expand=True)
@@ -136,9 +148,9 @@ def _process_frame_request(filter_type=None):
             print(f"[YOLO 400] Invalid frame dimensions: {width}x{height}")
             return jsonify({"success": False, "error": f"Invalid frame dimensions: {width}x{height}"}), 400
 
-        # Downscale large mobile images to max 1280px in memory to save RAM and accelerate inference
-        if width > 1280 or height > 1280:
-            pil_img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        # Downscale large mobile images to max 640px in memory to save RAM and accelerate inference
+        if width > 640 or height > 640:
+            pil_img.thumbnail((640, 640), Image.Resampling.BILINEAR)
             print(f"[VISION FRAME] Downscaled for inference: {original_dimensions[0]}x{original_dimensions[1]} -> {pil_img.width}x{pil_img.height}; no brightness adjustment")
 
         # Execute single inference pass on model with native PIL RGB Image
@@ -164,7 +176,8 @@ def _process_frame_request(filter_type=None):
         return jsonify(result)
 
     except Exception as e:
-        print(f"[YOLO ERROR] Frame request failed: {e}", flush=True)
+        import traceback
+        print(f"[YOLO ERROR] Frame request failed: {e}\n{traceback.format_exc()}", flush=True)
         return jsonify({"success": False, "error": str(e)}), 500
 
     finally:
