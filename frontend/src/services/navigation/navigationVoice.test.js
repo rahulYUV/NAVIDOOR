@@ -295,3 +295,67 @@ test('cancel during browser permission releases the late microphone stream', asy
     else delete globalThis.navigator;
   }
 });
+
+test('Talk answers location, ETA and steps without cancelling the active route', async () => {
+  const route = {
+    shape: [{ lat: 18.52, lon: 73.85 }, place],
+    maneuvers: [{ type: 1, beginShapeIndex: 0, endShapeIndex: 1, instruction: 'Walk past the station.' }],
+    durationSeconds: 600, distanceMeters: 500,
+  };
+  store.setState({ activeMode: 'navigate', liveUserAddress: 'Pune Station',
+    navigationState: { ...store.getState().navigationState, status: 'NAVIGATING', route, remainingRouteDistanceMeters: 250 } });
+  for (const [question, expected] of [['Where am I?', /Pune Station/], ['How much time is left?', /5 minutes/], ['Read the steps', /Walk past/]]) {
+    await store.getState().processVoiceInput(question);
+    assert.match(store.getState().lastAnnouncement, expected);
+    assert.equal(store.getState().navigationState.route, route);
+  }
+  assert.equal(routes, 0);
+});
+
+test('voice nearby choice selects walking and still waits for explicit yes', async () => {
+  store.setState({ activeMode: 'navigate', navigationState: store.getInitialState().navigationState,
+    navigationTravelMode: 'auto', nearbyFacilities: [place], showFacilitiesSheet: true });
+  await store.getState().processVoiceInput('Walk to the first one');
+  assert.equal(store.getState().navigationState.status, 'CONFIRMING');
+  assert.equal(store.getState().navigationTravelMode, 'pedestrian');
+  assert.equal(routes, 0);
+  await store.getState().processVoiceInput('yes');
+  assert.equal(routes, 1);
+});
+
+test('a cancelled Gemini request cannot replace a newer destination', async t => {
+  const { discoverBackendUrl } = mocks.voiceAssistantBackend;
+  const received = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  mocks.voiceAssistantBackend.discoverBackendUrl = async () => 'https://test.invalid';
+  t.after(() => { mocks.voiceAssistantBackend.discoverBackendUrl = discoverBackendUrl; });
+  t.mock.method(global, 'fetch', async () => {
+    received.resolve();
+    return response.promise;
+  });
+  store.setState({ activeMode: 'navigate', navigationState: store.getInitialState().navigationState });
+  const pending = store.getState().processVoiceInput('Take me from Pune Station to Swargate');
+  await received.promise;
+  store.getState().navigateToFacility(place);
+  response.resolve({ ok: true, json: async () => ({ source: 'Pune Station', stops: [], destination: 'Swargate' }) });
+  await pending;
+  assert.equal(store.getState().navigationState.selectedPlace.id, place.id);
+  assert.equal(routes, 0);
+});
+
+test('silent GPS loss announces only once, ignores weak fixes and resumes on good GPS', () => {
+  const start = { lat: 18.52, lon: 73.85 };
+  const route = { shape: [start, place], maneuvers: [], distanceMeters: 150, durationSeconds: 120 };
+  store.setState({ activeMode: 'navigate',
+    navigationState: { ...store.getState().navigationState, status: 'ROUTING' } });
+  store.getState().dispatchNavigation({ type: 'ROUTE_COMPLETE', route, language: 'en', routeRequestId: 0, currentPosition: start });
+  store.getState().announceNavigationGpsWeak();
+  assert.equal(store.getState().navigationState.gpsWeak, true);
+  store.setState({ lastAnnouncement: 'No repeat' });
+  store.getState().announceNavigationGpsWeak();
+  store.getState().updateNavigationFix({ ...place, accuracy: 100, timestamp: Date.now() });
+  assert.equal(store.getState().lastAnnouncement, 'No repeat');
+  assert.equal(store.getState().navigationState.currentPosition.lat, start.lat);
+  store.getState().updateNavigationFix({ ...start, accuracy: 5, timestamp: Date.now() });
+  assert.equal(store.getState().navigationState.gpsWeak, false);
+});

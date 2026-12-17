@@ -24,7 +24,8 @@ export const VoiceMicOverlay: React.FC = () => {
 
   // On Home, the dedicated "Ask NAVIDOOR by voice" button inside the hero card drives the same voice loop,
   // preventing any floating mic overlap over Home cards or the Emergency SOS bar.
-  if (isFirstTimeUser || isProfileOpen || activeMode === 'home' || activeMode === 'medicine' || activeMode === 'navigate') {
+  if (isFirstTimeUser || isProfileOpen || activeMode === 'home' || activeMode === 'settings' ||
+      activeMode === 'medicine' || activeMode === 'navigate') {
     return null;
   }
 

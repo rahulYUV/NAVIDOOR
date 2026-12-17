@@ -383,6 +383,30 @@ app.post('/api/translate', async (req, res) => {
 });
 
 // 4. Voice assistant chat
+app.post('/api/navigation/plan', async (req, res) => {
+  const { query, language } = req.body || {};
+  if (typeof query !== 'string' || !query.trim() || query.length > 500) {
+    return res.status(400).json({ error: 'INVALID_QUERY' });
+  }
+  const plan = await aiAssistantService.planNavigation(query, ['hi', 'mr'].includes(language) ? language : 'en');
+  if (!plan) return res.status(503).json({ error: 'PLAN_UNAVAILABLE' });
+  res.json(plan);
+});
+
+app.post('/api/navigation/itinerary', async (req, res) => {
+  const steps = req.body?.steps;
+  if (!Array.isArray(steps) || !steps.length || steps.length > 100 ||
+      !steps.every(s => Number.isFinite(s?.meters) && s.meters >= 0)) {
+    return res.status(400).json({ error: 'INVALID_STEPS' });
+  }
+  const indices = await aiAssistantService.itinerarySteps(steps.map((step, index) => ({
+    index, meters: Math.round(step.meters), stop: step.stop === true,
+    landmark: step.landmark === true, turn: step.turn === true,
+  })));
+  if (!indices) return res.status(503).json({ error: 'ITINERARY_UNAVAILABLE' });
+  res.json({ indices });
+});
+
 app.post('/api/chat', async (req, res) => {
   try {
     const { query, language = 'en', context: requestContext = {}, sessionId: requestedSessionId } = req.body;
